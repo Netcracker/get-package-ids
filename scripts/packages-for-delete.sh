@@ -13,24 +13,42 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-SHA_FOR_DELETE=$(\
-docker manifest inspect ghcr.io/${ORGANIZATION_NAME}/${COMPONENT_NAME}:${COMPONENT_TAG} \
+image="ghcr.io/${ORGANIZATION_NAME}/${COMPONENT_NAME}:${COMPONENT_TAG}"
+
+SHA_FOR_DELETE=$(
+docker manifest inspect "$image" \
 | jq -r '.manifests | map(.digest) | join("|")')
 
-docker pull ghcr.io/${ORGANIZATION_NAME}/${COMPONENT_NAME}:${COMPONENT_TAG}
+pull_status=0
+docker pull "$image" || pull_status=$?
 
-REPO_SHA=$(docker inspect ghcr.io/${ORGANIZATION_NAME}/${COMPONENT_NAME}:${COMPONENT_TAG} \
+REPO_SHA=$(docker inspect "$image" \
 | grep -A 1 RepoDigests | awk 'NR==2{print $1}' | sed 's/.*@//g;s/"//' )
 
 
-if [ -z "$SHA_FOR_DELETE" ]; then
-  if [ -z "$REPO_SHA" ]; then
+if [ -z "$REPO_SHA" ] && [ -z "$SHA_FOR_DELETE" ]; then
   echo "No images to delete"
   exit 0
+fi
+
+if [ -z "$REPO_SHA" ]; then
+  if [ "$pull_status" -ne 0 ]; then
+    echo "docker pull failed for ${image} (exit ${pull_status}); no image digest was returned" >&2
+  else
+    echo "docker inspect returned no RepoDigest for ${image}" >&2
   fi
+  exit 1
+fi
+
+if [ -z "$SHA_FOR_DELETE" ]; then
   SHA_FOR_DELETE=$REPO_SHA
 else
-  SHA_FOR_DELETE=$SHA_FOR_DELETE\|$REPO_SHA
+  SHA_FOR_DELETE="${SHA_FOR_DELETE}|${REPO_SHA}"
+fi
+
+if printf '%s\n' "$SHA_FOR_DELETE" | grep -Eq '(^\|)|(\|$)|(\|\|)'; then
+  echo "Refusing to select package versions because the digest pattern contains an empty alternative: ${SHA_FOR_DELETE}" >&2
+  exit 1
 fi
 
 expectedSum=$(echo $(($(echo ${SHA_FOR_DELETE} | grep -o '|' | grep -c '')+1)))
